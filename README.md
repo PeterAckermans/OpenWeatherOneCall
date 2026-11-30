@@ -1,4 +1,4 @@
-# OpenWeatherOneCall v3.1.9   ![IMAGE OF LIGHTNING](https://github.com/JHershey69/OpenWeatherOneCall/blob/master/images/lightning.jpg)
+# OpenWeatherOneCall v5.0.0   ![IMAGE OF LIGHTNING](https://github.com/JHershey69/OpenWeatherOneCall/blob/master/images/lightning.jpg)
 ## This is for ESP32 only 
 
 **Please be advised** OpenWeather has changed ONE CALL to a subscription service. Signing up is
@@ -49,3 +49,12 @@ v3.0.0 has a **Legacy Mode** to maintain ease of use for previous versions
 <br>--Fixed missing code.
 <br>**v3.1.9** 
 <br>--Minor fix to clear old alerts.
+<br>**v4.0.0** 
+<br>--MAJOR REWRITE with addition options and variable SEE DOCUMENTATION.
+<br>**v5.0.0** 
+<br>--Migrated to OpenWeather [One Call API 4.0](https://openweathermap.org/api/one-call-3-migration). The combined 3.0 call is replaced by the focused 4.0 endpoints: current, timeline/1min, timeline/1h, timeline/1day and alert detail.
+<br>--setExcl() now really skips the endpoints of the excluded sections, which saves API calls.
+<br>--Alerts are returned as IDs in 4.0; the library fetches the full alert details (max 10) via the alert detail endpoint.
+<br>--Hourly data comes from timeline/1h (max 20 records per page); the library follows pagination up to 48 hours.
+<br>--History uses timeline/1h with a start timestamp; the daily aggregation uses timeline/1day. daily.summary is no longer available in 4.0.
+<br>--NOTE: calling several sections now costs one API call per section instead of a single combined call.
