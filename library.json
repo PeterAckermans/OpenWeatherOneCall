@@ -1,6 +1,6 @@
 {
   "name": "OpenWeatherOneCall-PFA",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "keywords": "openweather, darksky, weather, esp32, arduino",
   "description": "OpenWeatherMap V3 Library to use One Call on the ESP32. This library allows the ESP32 to receive and parse the json from OpenWeathermap",
   "dependencies": 

@@ -1,5 +1,5 @@
 /*
-   OpenWeatherOneCall.cpp v3.1.9
+   OpenWeatherOneCall.cpp v5.0.0
    copyright 2020 - Jessica Hershey
    www.github.com/JHershey69
 
@@ -27,21 +27,27 @@ OpenWeatherOneCall::OpenWeatherOneCall()
 // For setting API KEY *************
 #define API_URL "&appid="
 
-// For Normal Weather calls *************
-#define DS_URL1 "https://api.openweathermap.org/data/3.0/onecall"
+// For Current weather calls *************
+#define DS_URL1 "https://api.openweathermap.org/data/4.0/onecall/current"
 
-// For Air Quality calls current April 2024 not on 3.0 *************
+// For Air Quality calls current April 2024 still on 2.5 *************
 #define AQ_URL1 "https://api.openweathermap.org/data/2.5/air_pollution?lat="
 #define AQ_URL2 "&lon="
 
 
-// For Historical Weather Calls time details **********
-#define TS_URL1 "https://api.openweathermap.org/data/3.0/onecall/timemachine"
-#define TS_URL2 "&dt="
+// For Hourly timeline calls (forecast and history) **********
+#define TS_URL1 "https://api.openweathermap.org/data/4.0/onecall/timeline/1h"
+#define TS_URL2 "&start="
 
-// For Historical Weather Daily Aggregation Calls **********
-#define DA_URL1 "https://api.openweathermap.org/data/3.0/onecall/day_summary"
-#define DA_URL2 "&date="
+// For Minute timeline calls **********
+#define MI_URL1 "https://api.openweathermap.org/data/4.0/onecall/timeline/1min"
+
+// For Daily timeline calls (forecast and history) **********
+#define DA_URL1 "https://api.openweathermap.org/data/4.0/onecall/timeline/1day"
+#define DA_URL2 "&start="
+
+// For Weather Alert detail calls **********
+#define AL_URL1 "https://api.openweathermap.org/data/4.0/onecall/alert/"
 
 // For CITY Id calls
 #define CI_URL1 "http://api.openweathermap.org/data/3.0/weather?id="
@@ -386,7 +392,7 @@ int OpenWeatherOneCall::createHistory()
     else 
         {
             //Gets Timestamp for EPOCH calculation below
-            sprintf(getURL,"https://api.openweathermap.org/data/3.0/onecall?lat=%.6f&lon=%.6f&exclude=minutely,hourly,daily,alerts&units=IMPERIAL&appid=%s",USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_DKEY);
+            sprintf(getURL,"%s?lat=%.6f&lon=%.6f&units=IMPERIAL&appid=%s",DS_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_DKEY);
 #ifdef DEBUG_TO_SERIAL
 			Serial.printf("%s\n\r",getURL);
 #endif
@@ -420,14 +426,14 @@ int OpenWeatherOneCall::createHistory()
 					return 25;
 				}
 
-            JsonObject toc_current = toc["current"];
+            JsonObject toc_current = toc["data"][0];
             tempEPOCH = toc_current["dt"]; // 1608323864
         } // End get tempEPOCH
     
     // Subtract the history number of days in seconds
     tempEPOCH = tempEPOCH - (86400 * USER_PARAM.OPEN_WEATHER_HISTORY);
 
-    //Timemachine request to OWM
+    //Hourly timeline request to OWM
     sprintf(getURL,"%s?lat=%.6f&lon=%.6f%s%ld&units=%s%s%s",TS_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,TS_URL2,tempEPOCH,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
 #ifdef DEBUG_TO_SERIAL
 	Serial.printf("%s\n\r",getURL);
@@ -472,7 +478,10 @@ int OpenWeatherOneCall::createHistory()
         }
 
     //Current in historical is the time of the request on that day
-    JsonObject current = doc["data"][0];
+    JsonArray histrecords = doc["data"];
+    if (histrecords.isNull() || histrecords.size() == 0) return 23;
+
+    JsonObject current = OpenWeatherOneCall::closestRecord(histrecords,tempEPOCH);
     history[0].dayTime = current["dt"]; // 1607292481
     if(current["dt"])
         {
@@ -541,10 +550,8 @@ int OpenWeatherOneCall::createHistory()
 	strncpy(history[0].icon,cur_weather["icon"],strlen(cur_weather["icon"])+1);
 	dateTimeConversion(history[0].dayTime,history[0].weekDayName,9);
 
-    //Daily Aggregation request to OWM
-    char HS_Date[12];
-	dateTimeConversion(tempEPOCH, HS_Date, 10);
-    sprintf(getURL,"%s?lat=%.6f&lon=%.6f%s%s&units=%s%s%s",DA_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,DA_URL2,HS_Date,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
+    //Daily timeline request to OWM
+    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&start=%ld&units=%s%s%s",DA_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,tempEPOCH,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
 #ifdef DEBUG_TO_SERIAL
 	Serial.printf("%s\n\r",getURL);
 #endif
@@ -578,22 +585,24 @@ int OpenWeatherOneCall::createHistory()
 			return 25;
 		}
 
-	history[0].h12_cloudCover  = daytotal["cloud_cover"]["afternoon"];
-	history[0].h12_humidity    = daytotal["humidity"]["afternoon"];
-	history[0].day_rainVolume  = daytotal["precipitation"]["total"];
-	history[0].h12_pressure    = daytotal["pressure"]["afternoon"];
+	JsonObject histday = OpenWeatherOneCall::closestRecord(daytotal["data"],tempEPOCH);
+	if (histday.isNull()) return 23;
 
-	JsonObject histemp = daytotal["temperature"];
+	history[0].h12_cloudCover  = histday["clouds"];
+	history[0].h12_humidity    = histday["humidity"];
+	history[0].day_rainVolume  = histday["rain"];
+	history[0].h12_pressure    = histday["pressure"];
+
+	JsonObject histemp = histday["temp"];
 	history[0].min_temperature = histemp["min"];
 	history[0].max_temperature = histemp["max"];
 	history[0].h00_temperature = histemp["night"];
-	history[0].h06_temperature = histemp["morning"];
-	history[0].h12_temperature = histemp["afternoon"];
-	history[0].h18_temperature = histemp["evening"];
-	
-	JsonObject wind = daytotal["wind"]["max"];
-	history[0].max_windSpeed   = wind["speed"];
-	history[0].max_windBearing = wind["direction"];
+	history[0].h06_temperature = histemp["morn"];
+	history[0].h12_temperature = histemp["day"];
+	history[0].h18_temperature = histemp["eve"];
+
+	history[0].max_windSpeed   = histday["wind_speed"];
+	history[0].max_windBearing = histday["wind_deg"];
 
     return 0;
 }
@@ -666,49 +675,536 @@ int OpenWeatherOneCall::createAQ()
     return 0;
 }
 
-int OpenWeatherOneCall::createCurrent()
+int OpenWeatherOneCall::fetchJSON(const char* URL, JsonDocument& doc)
 {
-    char getURL[200];
-    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&lang=%s&units=%s%s%s",DS_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_LANGUAGE,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
-#ifdef DEBUG_TO_SERIAL
-	Serial.printf("%s\n\r",getURL);
-#endif
-
     HTTPClient http;
     http.useHTTP10(true); // To enable http.getStream()
-    http.begin(getURL);
+    http.begin(URL);
     int httpCode = http.GET();
 
-	if (httpCode > 399)
-		{
-			http.end();
-			if (httpCode == 401) return 22;
-			if (httpCode == 429) return 25;
-			return 21;
-		}
-
-    JsonDocument doc;
+    if (httpCode > 399)
+        {
+            http.end();
+            if (httpCode == 401) return 22;
+            if (httpCode == 429) return 25;
+            return 21;
+        }
 
 #ifdef DEBUG_TO_SERIAL
-	// Send copy of http data to serial port
-	ReadLoggingStream loggingStream(http.getStream(), Serial);
-	DeserializationError JSON_error = deserializeJson(doc, loggingStream);
-	Serial.println("");
+    // Send copy of http data to serial port
+    ReadLoggingStream loggingStream(http.getStream(), Serial);
+    DeserializationError JSON_error = deserializeJson(doc, loggingStream);
+    Serial.println("");
 #else
-	DeserializationError JSON_error = deserializeJson(doc, http.getStream()); // Increased stability
+    DeserializationError JSON_error = deserializeJson(doc, http.getStream()); // Increased stability
 #endif
 
     http.end();
-	if (JSON_error) 
-		{
-			Serial.printf("deserializeJson() failed: %s\n\r",JSON_error.c_str());
-			return 25;
-		}
+    if (JSON_error)
+        {
+            Serial.printf("deserializeJson() failed: %s\n\r",JSON_error.c_str());
+            return 25;
+        }
+
+    return 0;
+}
+
+void OpenWeatherOneCall::extractTimezone(JsonDocument& doc)
+{
+    if (doc["timezone"])
+        {
+            strncpy(location.timezone,doc["timezone"],50);
+            location.timezoneOffset = doc["timezone_offset"];
+        }
+}
+
+JsonObject OpenWeatherOneCall::closestRecord(JsonArray records, long target)
+{
+    JsonObject best = records[0];
+    if (best.isNull()) return best;
+
+    long bestDiff = labs((long)best["dt"] - target);
+
+    for (JsonObject record : records)
+        {
+            long diff = labs((long)record["dt"] - target);
+            if (diff < bestDiff)
+                {
+                    best = record;
+                    bestDiff = diff;
+                }
+        }
+
+    return best;
+}
+
+int OpenWeatherOneCall::fetchCurrent()
+{
+    char getURL[220];
+    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&lang=%s&units=%s%s%s",DS_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_LANGUAGE,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
+#ifdef DEBUG_TO_SERIAL
+    Serial.printf("%s\n\r",getURL);
+#endif
+
+    JsonDocument doc;
+    int error_code = OpenWeatherOneCall::fetchJSON(getURL, doc);
+    if (error_code) return error_code;
     doc.shrinkToFit();
 
     if (doc["timezone"] == NULL) return 23;
-    strncpy(location.timezone,doc["timezone"],50);
-    location.timezoneOffset = doc["timezone_offset"];
+    OpenWeatherOneCall::extractTimezone(doc);
+
+    NUM_ALERT_IDS = 0;
+
+    JsonObject currently = doc["data"][0];
+    if (!currently) return 23;
+
+    if(!current)
+        {
+            current = (struct nowData *)calloc(1,sizeof(struct nowData));
+            if(current == NULL) return 23;
+        }
+
+    current->dayTime = currently["dt"]; // 1586781931
+
+    if(currently["dt"])
+        {
+            long tempTime = currently["dt"];
+            tempTime += location.timezoneOffset;
+            dateTimeConversion(tempTime,current->readableDateTime,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
+            dateTimeConversion(tempTime,current->readableWeekdayName,9);
+        }
+
+    current->sunriseTime = currently["sunrise"]; // 1612267442
+
+    if(currently["sunrise"])
+        {
+            long tempTime = currently["sunrise"];
+            tempTime += location.timezoneOffset;
+            dateTimeConversion(tempTime,current->readableSunrise,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
+        }
+
+    current->sunsetTime = currently["sunset"]; // 1612304218
+
+    if(currently["sunset"])
+        {
+            long tempTime = currently["sunset"];
+            tempTime += location.timezoneOffset;
+            dateTimeConversion(tempTime,current->readableSunset,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
+        }
+
+    current->temperature = currently["temp"]; // 287.59
+    current->apparentTemperature = currently["feels_like"]; // 281.42
+    current->pressure = currently["pressure"]; // 1011
+    current->humidity = currently["humidity"]; // 93
+    current->dewPoint = currently["dew_point"]; // 286.47
+    current->uvIndex = currently["uvi"]; // 6.31
+    current->cloudCover = currently["clouds"]; // 90
+    current->visibility = currently["visibility"]; // 8047
+    current->windSpeed = currently["wind_speed"]; // 10.3
+    current->windBearing = currently["wind_deg"]; // 170
+
+    if(currently["wind_gust"])
+        {
+            current->windGust = currently["wind_gust"];
+        }
+
+    if(currently["snow"]["1h"])
+        {
+            current->snowVolume = currently["snow"]["1h"]; // 95
+            if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                {
+                    current->snowVolume /= 25.4; // 95
+                }
+        } else current->snowVolume = 0;
+
+    if(currently["rain"]["1h"])
+        {
+            current->rainVolume = currently["rain"]["1h"]; // checked needs 1h
+            if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                {
+                    current->rainVolume /= 25.4; // mm to inch
+                }
+        } else current->rainVolume = 0;
+
+    if (currently["weather"][0]["id"])
+        {
+            current->id = currently["weather"][0]["id"];
+        }
+
+    if(currently["weather"][0]["main"])
+        {
+            current->main = (char *)realloc(current->main,sizeof(char) * strlen(currently["weather"][0]["main"])+1);
+            if(current->main == NULL) return 23;
+            strncpy(current->main,currently["weather"][0]["main"],strlen(currently["weather"][0]["main"])+1);
+        }
+
+    if(currently["weather"][0]["description"])
+        {
+            current->summary = (char *)realloc(current->summary,sizeof(char) * strlen(currently["weather"][0]["description"])+1);
+            if(current->summary == NULL) return 23;
+            strncpy(current->summary,currently["weather"][0]["description"],strlen(currently["weather"][0]["description"])+1);
+        }
+
+    strncpy(current->icon,currently["weather"][0]["icon"],strlen(currently["weather"][0]["icon"])+1);
+
+    JsonArray currentAlerts = currently["alerts"];
+    if (!currentAlerts.isNull())
+        {
+            for (JsonVariant alertID : currentAlerts)
+                {
+                    if (NUM_ALERT_IDS >= MAX_ALERT_IDS) break;
+                    const char* id = alertID.as<const char*>();
+                    if (id)
+                        {
+                            strncpy(alertIDList[NUM_ALERT_IDS],id,127);
+                            alertIDList[NUM_ALERT_IDS][127] = '\0';
+                            NUM_ALERT_IDS++;
+                        }
+                }
+        }
+
+    return 0;
+}
+
+int OpenWeatherOneCall::parseHourRecord(struct HOURLY* hourRecord, JsonObject record)
+{
+    hourRecord->dayTime = record["dt"]; // 1604336400
+    hourRecord->temperature = record["temp"]; // 46.58
+    hourRecord->apparentTemperature = record["feels_like"]; // 28.54
+    hourRecord->pressure = record["pressure"]; // 1015
+    hourRecord->humidity = record["humidity"]; // 31
+    hourRecord->dewPoint = record["dew_point"]; // 19.2
+    hourRecord->cloudCover = record["clouds"]; // 20
+    hourRecord->visibility = record["visibility"]; // 10000
+    hourRecord->windSpeed = record["wind_speed"]; // 22.77
+    hourRecord->windBearing = record["wind_deg"]; // 300
+
+    if(record["snow"]["1h"])
+        {
+            hourRecord->snowVolume = record["snow"]["1h"]; // 95
+            if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                {
+                    hourRecord->snowVolume /= 25.4; // to inch
+                }
+        } else hourRecord->snowVolume = 0;
+
+    if(record["rain"]["1h"])
+        {
+            hourRecord->rainVolume = record["rain"]["1h"]; // checked need 1h
+            if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                {
+                    hourRecord->rainVolume /= 25.4; // inch
+                }
+        } else hourRecord->rainVolume = 0;
+
+    JsonObject record_weather_0 = record["weather"][0];
+    hourRecord->id = record_weather_0["id"]; // 801
+    if(record_weather_0["main"])
+        {
+            hourRecord->main = (char *)realloc(hourRecord->main,sizeof(char) * strlen(record_weather_0["main"])+2);
+            if(hourRecord->main == NULL) return 23;
+            strncpy(hourRecord->main,record_weather_0["main"],strlen(record_weather_0["main"])+1);
+        }
+
+    if(record_weather_0["description"])
+        {
+            hourRecord->summary = (char *)realloc(hourRecord->summary,sizeof(char) * strlen(record_weather_0["description"])+2);
+            if(hourRecord->summary == NULL) return 23;
+            strncpy(hourRecord->summary,record_weather_0["description"],strlen(record_weather_0["description"])+1);
+        }
+
+    strncpy(hourRecord->icon,record_weather_0["icon"],strlen(record_weather_0["icon"])+1);
+
+    hourRecord->pop = record["pop"]; // 0
+
+    return 0;
+}
+
+int OpenWeatherOneCall::fetchHourly()
+{
+    char getURL[220];
+    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&lang=%s&units=%s%s%s",TS_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_LANGUAGE,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
+
+    if(!hour)
+        {
+            hour = (struct HOURLY *)calloc(48, sizeof(struct HOURLY));
+            if(hour == NULL) return 23;
+        }
+
+    int h = 0;
+
+    for(int page = 0; page < 3 && h < 48; page++)
+        {
+            JsonDocument doc;
+            int error_code = OpenWeatherOneCall::fetchJSON(getURL, doc);
+            if (error_code) return error_code;
+            doc.shrinkToFit();
+
+            OpenWeatherOneCall::extractTimezone(doc);
+
+            JsonArray hourly = doc["data"];
+            if (hourly.isNull()) return 23;
+
+            for (JsonObject hourly_0 : hourly)
+                {
+                    if (h >= 48) break;
+                    error_code = OpenWeatherOneCall::parseHourRecord(&hour[h],hourly_0);
+                    if (error_code) return error_code;
+                    h++;
+                }
+
+            const char* next = doc["next"];
+            if (next == NULL || strlen(next) >= sizeof(getURL)) break;
+            strcpy(getURL,next);
+        }
+
+    return 0;
+}
+
+int OpenWeatherOneCall::fetchDaily()
+{
+    char getURL[220];
+    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&lang=%s&units=%s%s%s",DA_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_LANGUAGE,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
+
+    if(!forecast)
+        {
+            forecast = (struct futureData *)calloc(8,sizeof(struct futureData));
+            if(forecast == NULL) return 23;
+        }
+
+    JsonDocument doc;
+    int error_code = OpenWeatherOneCall::fetchJSON(getURL, doc);
+    if (error_code) return error_code;
+    doc.shrinkToFit();
+
+    OpenWeatherOneCall::extractTimezone(doc);
+
+    JsonArray daily = doc["data"];
+    if (daily.isNull()) return 23;
+
+    for (int x = 0; x < 8; x++)
+        {
+            if (daily[x].isNull()) break;
+
+            forecast[x].dayTime = daily[x]["dt"]; // 1586793600
+
+            if(daily[x]["dt"])
+                {
+                    long tempTime = daily[x]["dt"];
+                    tempTime += location.timezoneOffset;
+                    dateTimeConversion(tempTime,forecast[x].readableDateTime,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
+                }
+
+            forecast[x].sunriseTime = daily[x]["sunrise"]; // 1586773262
+
+            if(daily[x]["sunrise"])
+                {
+                    long tempTime = daily[x]["sunrise"];
+                    tempTime += location.timezoneOffset;
+                    dateTimeConversion(tempTime,forecast[x].readableSunrise,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
+                }
+
+            forecast[x].sunsetTime = daily[x]["sunset"]; // 1586820773
+
+            if(daily[x]["sunset"])
+                {
+                    long tempTime = daily[x]["sunset"];
+                    tempTime += location.timezoneOffset;
+                    dateTimeConversion(tempTime,forecast[x].readableSunset,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
+                }
+
+            forecast[x].temperatureDay = daily[x]["temp"]["day"]; // 288.74
+            forecast[x].temperatureLow = daily[x]["temp"]["min"]; // 286.56
+            forecast[x].temperatureHigh = daily[x]["temp"]["max"]; // 293.23
+            forecast[x].temperatureNight = daily[x]["temp"]["night"]; // 286.56
+            forecast[x].temperatureEve = daily[x]["temp"]["eve"]; // 293.23
+            forecast[x].temperatureMorn = daily[x]["temp"]["morn"]; // 286.56
+
+            forecast[x].apparentTemperatureHigh = daily[x]["feels_like"]["day"]; // 280.11
+            forecast[x].apparentTemperatureLow = daily[x]["feels_like"]["night"]; // 280.29
+            forecast[x].apparentTemperatureEve = daily[x]["feels_like"]["eve"]; // 280.11
+            forecast[x].apparentTemperatureMorn = daily[x]["feels_like"]["morn"]; // 280.29
+
+            forecast[x].pressure = daily[x]["pressure"]; // 1006
+            forecast[x].humidity = daily[x]["humidity"]; // 91
+            forecast[x].dewPoint = daily[x]["dew_point"]; // 287.28
+            forecast[x].windSpeed = daily[x]["wind_speed"]; // 14.2
+
+            if(daily[x]["wind_gust"])
+                {
+                    forecast[x].windGust = daily[x]["wind_gust"];
+                }
+
+            forecast[x].windBearing = daily[x]["wind_deg"]; // 180
+
+            forecast[x].id = daily[x]["weather"][0]["id"]; // 800
+
+            if(daily[x]["weather"][0]["main"])
+                {
+                    forecast[x].main = (char *)realloc(forecast[x].main,sizeof(char) * strlen(daily[x]["weather"][0]["main"])+1);
+                    if(forecast[x].main == NULL) return 23;
+                    strncpy(forecast[x].main,daily[x]["weather"][0]["main"],strlen(daily[x]["weather"][0]["main"])+1);
+                }
+
+            if(daily[x]["weather"][0]["description"])
+                {
+                    forecast[x].summary = (char *)realloc(forecast[x].summary,sizeof(char) * strlen(daily[x]["weather"][0]["description"])+1);
+                    if(forecast[x].summary == NULL) return 23;
+                    strncpy(forecast[x].summary,daily[x]["weather"][0]["description"],strlen(daily[x]["weather"][0]["description"])+1);
+                }
+            strncpy(forecast[x].icon,daily[x]["weather"][0]["icon"],strlen(daily[x]["weather"][0]["icon"])+1);
+
+            forecast[x].cloudCover = daily[x]["clouds"]; // 95
+            forecast[x].pop = daily[x]["pop"]; // 95
+
+            if(daily[x]["rain"])
+                {
+                    forecast[x].rainVolume = daily[x]["rain"]; // daily total
+
+                    if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                        {
+                            forecast[x].rainVolume /= 25.4; // Inch
+                        }
+                } else forecast[x].rainVolume = 0; // 95
+
+            if(daily[x]["snow"])
+                {
+                    forecast[x].snowVolume = daily[x]["snow"]; // 95
+
+                    if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
+                        {
+                            forecast[x].snowVolume /= 25.4; // 95
+                        }
+                } else forecast[x].snowVolume = 0;
+
+            forecast[x].uvIndex = daily[x]["uvi"]; // 6.31
+            dateTimeConversion(forecast[x].dayTime,forecast[x].weekDayName,9);
+        }
+
+    return 0;
+}
+
+int OpenWeatherOneCall::fetchMinutely()
+{
+    char getURL[220];
+    sprintf(getURL,"%s?lat=%.6f&lon=%.6f&lang=%s&units=%s%s%s",MI_URL1,USER_PARAM.OPEN_WEATHER_LATITUDE,USER_PARAM.OPEN_WEATHER_LONGITUDE,USER_PARAM.OPEN_WEATHER_LANGUAGE,units,API_URL,USER_PARAM.OPEN_WEATHER_DKEY);
+
+    if(!minute)
+        {
+            minute = (struct MINUTELY *)calloc(61, sizeof(struct MINUTELY));
+            if(minute == NULL) return 23;
+        }
+
+    JsonDocument doc;
+    int error_code = OpenWeatherOneCall::fetchJSON(getURL, doc);
+    if (error_code) return error_code;
+    doc.shrinkToFit();
+
+    OpenWeatherOneCall::extractTimezone(doc);
+
+    JsonArray minutely = doc["data"];
+    if (minutely.isNull()) return 23;
+
+    int x = 0;
+
+    for (JsonObject minute_0 : minutely)
+        {
+            if (x >= 61) break;
+            minute[x].dayTime = minute_0["dt"];
+            minute[x].precipitation = minute_0["precipitation"]; // 0
+            x++;
+        }
+
+    return 0;
+}
+
+int OpenWeatherOneCall::fetchAlerts()
+{
+    OpenWeatherOneCall::freeAlertMem();
+
+    if (NUM_ALERT_IDS == 0) return 0;
+
+    alert = (struct ALERTS *)calloc(NUM_ALERT_IDS, sizeof(struct ALERTS));
+    if(alert == NULL) return 23;
+    MAX_NUM_ALERTS = NUM_ALERT_IDS;
+
+    char getURL[220];
+
+    for(int x = 0; x < NUM_ALERT_IDS; x++)
+        {
+            sprintf(getURL,"%s%s?appid=%s",AL_URL1,alertIDList[x],USER_PARAM.OPEN_WEATHER_DKEY);
+#ifdef DEBUG_TO_SERIAL
+            Serial.printf("%s\n\r",getURL);
+#endif
+            JsonDocument doc;
+            int error_code = OpenWeatherOneCall::fetchJSON(getURL, doc);
+            if (error_code) return error_code;
+
+            const char* aid = doc["id"];
+            if(aid)
+                {
+                    alert[x].id = (char *)malloc(sizeof(char) * strlen(aid)+1);
+                    if(alert[x].id == NULL) return 23;
+                    strncpy(alert[x].id,aid,strlen(aid)+1);
+                }
+
+            if(doc["sender_name"])
+                {
+                    alert[x].senderName = (char *)malloc(sizeof(char) * strlen(doc["sender_name"])+1);
+                    if(alert[x].senderName == NULL) return 23;
+                    strncpy(alert[x].senderName,doc["sender_name"],strlen(doc["sender_name"])+1);
+                }
+
+            if(doc["event"])
+                {
+                    alert[x].event = (char *)malloc(sizeof(char) * strlen(doc["event"])+1);
+                    if(alert[x].event == NULL) return 23;
+                    strncpy(alert[x].event,doc["event"],strlen(doc["event"])+1);
+                }
+
+            const char* description = NULL;
+            if(doc["description"].is<JsonArray>())
+                {
+                    for (JsonObject lang : doc["description"].as<JsonArray>())
+                        {
+                            if (description == NULL) description = lang["description"];
+                            if (strncmp(lang["language"] | "", "en", 2) == 0)
+                                {
+                                    description = lang["description"];
+                                    break;
+                                }
+                        }
+                }
+            else description = doc["description"];
+
+            if(description)
+                {
+                    alert[x].summary = (char *)malloc(sizeof(char) * strlen(description)+1);
+                    if(alert[x].summary == NULL) return 23;
+                    strncpy(alert[x].summary,description,strlen(description)+1);
+                }
+
+            long tempTime = doc["start"];
+            alert[x].alertStart = tempTime;
+            tempTime += location.timezoneOffset;
+            dateTimeConversion(tempTime,alert[x].startInfo,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
+
+            tempTime = doc["end"];
+            alert[x].alertEnd = tempTime;
+            tempTime += location.timezoneOffset;
+            dateTimeConversion(tempTime,alert[x].endInfo,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
+        }
+
+    return 0;
+}
+
+int OpenWeatherOneCall::createCurrent()
+{
+    int error_code = 0;
+
+    exclude.all_excludes = (uint8_t)(USER_PARAM.OPEN_WEATHER_EXCLUDES & 0x1F);
+    NUM_ALERT_IDS = 0;
 
     if(exclude.current)
         {
@@ -716,96 +1212,9 @@ int OpenWeatherOneCall::createCurrent()
         }
     else
         {
-            if(!current)
-                {
-                    current = (struct nowData *)calloc(1,sizeof(struct nowData));
-                    if(current == NULL) return 23;
-                }
-
-            JsonObject currently = doc["current"];
-            current->dayTime = currently["dt"]; // 1586781931
-
-            if(currently["dt"])
-                {
-                    long tempTime = currently["dt"];
-                    tempTime += location.timezoneOffset;
-                    dateTimeConversion(tempTime,current->readableDateTime,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
-                    dateTimeConversion(tempTime,current->readableWeekdayName,9);
-                }
-
-            current->sunriseTime = currently["sunrise"]; // 1612267442
-
-            if(currently["sunrise"])
-                {
-                    long tempTime = currently["sunrise"];
-                    tempTime += location.timezoneOffset;
-                    dateTimeConversion(tempTime,current->readableSunrise,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
-                }
-
-            current->sunsetTime = currently["sunset"]; // 1612304218
-
-            if(currently["sunset"])
-                {
-                    long tempTime = currently["sunset"];
-                    tempTime += location.timezoneOffset;
-                    dateTimeConversion(tempTime,current->readableSunset,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
-                }
-
-            current->temperature = currently["temp"]; // 287.59
-            current->apparentTemperature = currently["feels_like"]; // 281.42
-            current->pressure = currently["pressure"]; // 1011
-            current->humidity = currently["humidity"]; // 93
-            current->dewPoint = currently["dew_point"]; // 286.47
-            current->uvIndex = currently["uvi"]; // 6.31
-            current->cloudCover = currently["clouds"]; // 90
-            current->visibility = currently["visibility"]; // 8047
-            current->windSpeed = currently["wind_speed"]; // 10.3
-            current->windBearing = currently["wind_deg"]; // 170
-
-            if(currently["wind_gust"])
-                {
-                    current->windGust = currently["wind_gust"];
-                }
-
-            if(currently["snow"]["1h"])
-                {
-                    current->snowVolume = currently["snow"]["1h"]; // 95
-					if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                        {
-                            current->snowVolume /= 25.4; // 95
-                        }
-                } else current->snowVolume = 0;
-
-            if(currently["rain"]["1h"])
-                {
-                    current->rainVolume = currently["rain"]["1h"]; // checked needs 1h
-					if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                        {
-                            current->rainVolume /= 25.4; // mm to inch
-                        } 
-                } else current->rainVolume = 0;
-
-            if (currently["weather"][0]["id"]) 
-            {
-                current->id = currently["weather"][0]["id"];
-            }
-
-            if(currently["weather"][0]["main"]) 
-            {
-                current->main = (char *)realloc(current->main,sizeof(char) * strlen(currently["weather"][0]["main"])+1);
-                if(current->main == NULL) return 23;
-                strncpy(current->main,currently["weather"][0]["main"],strlen(currently["weather"][0]["main"])+1);
-            }
-
-            if(currently["weather"][0]["description"]) 
-            {
-                current->summary = (char *)realloc(current->summary,sizeof(char) * strlen(currently["weather"][0]["description"])+1);
-                if(current->summary == NULL) return 23;
-                strncpy(current->summary,currently["weather"][0]["description"],strlen(currently["weather"][0]["description"])+1);
-            }
-
-            strncpy(current->icon,currently["weather"][0]["icon"],strlen(currently["weather"][0]["icon"])+1);
+            error_code = OpenWeatherOneCall::fetchCurrent();
         }
+    if (error_code) return error_code;
 
     if(exclude.daily)
         {
@@ -813,158 +1222,9 @@ int OpenWeatherOneCall::createCurrent()
         }
     else
         {
-            if(!forecast)
-                {
-                    forecast = (struct futureData *)calloc(8,sizeof(struct futureData));
-                    if(forecast == NULL) return 23;
-                }
-
-            JsonArray daily = doc["daily"];
-            for (int x = 0; x < 8; x++)
-                {
-                    forecast[x].dayTime = daily[x]["dt"]; // 1586793600
-
-                    if(daily[x]["dt"])
-                        {
-                            long tempTime = daily[x]["dt"];
-                            tempTime += location.timezoneOffset;
-                            dateTimeConversion(tempTime,forecast[x].readableDateTime,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
-                        }
-
-                    forecast[x].sunriseTime = daily[x]["sunrise"]; // 1586773262
-
-                    if(daily[x]["sunrise"])
-                        {
-                            long tempTime = daily[x]["sunrise"];
-                            tempTime += location.timezoneOffset;
-                            dateTimeConversion(tempTime,forecast[x].readableSunrise,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
-                        }
-
-                    forecast[x].sunsetTime = daily[x]["sunset"]; // 1586820773
-
-                    if(daily[x]["sunset"])
-                        {
-                            long tempTime = daily[x]["sunset"];
-                            tempTime += location.timezoneOffset;
-                            dateTimeConversion(tempTime,forecast[x].readableSunset,USER_PARAM.OPEN_WEATHER_DATEFORMAT+4);
-                        }
-
-                    forecast[x].temperatureDay = daily[x]["temp"]["day"]; // 288.74
-                    forecast[x].temperatureLow = daily[x]["temp"]["min"]; // 286.56
-                    forecast[x].temperatureHigh = daily[x]["temp"]["max"]; // 293.23
-                    forecast[x].temperatureNight = daily[x]["temp"]["night"]; // 286.56
-                    forecast[x].temperatureEve = daily[x]["temp"]["eve"]; // 293.23
-                    forecast[x].temperatureMorn = daily[x]["temp"]["morn"]; // 286.56
-
-                    forecast[x].apparentTemperatureHigh = daily[x]["feels_like"]["day"]; // 280.11
-                    forecast[x].apparentTemperatureLow = daily[x]["feels_like"]["night"]; // 280.29
-                    forecast[x].apparentTemperatureEve = daily[x]["feels_like"]["eve"]; // 280.11
-                    forecast[x].apparentTemperatureMorn = daily[x]["feels_like"]["morn"]; // 280.29
-
-                    forecast[x].pressure = daily[x]["pressure"]; // 1006
-                    forecast[x].humidity = daily[x]["humidity"]; // 91
-                    forecast[x].dewPoint = daily[x]["dew_point"]; // 287.28
-                    forecast[x].windSpeed = daily[x]["wind_speed"]; // 14.2
-
-                    if(daily[x]["wind_gust"])
-                        {
-                            forecast[x].windGust = daily[x]["wind_gust"];
-                        }
-
-
-                    forecast[x].windBearing = daily[x]["wind_deg"]; // 180
-
-                    forecast[x].id = daily[x]["weather"][0]["id"]; // 800
-
-                    if(daily[x]["weather"][0]["main"])
-                        {
-                            forecast[x].main = (char *)realloc(forecast[x].main,sizeof(char) * strlen(daily[x]["weather"][0]["main"])+1);
-                            if(forecast[x].main == NULL) return 23;
-                            strncpy(forecast[x].main,daily[x]["weather"][0]["main"],strlen(daily[x]["weather"][0]["main"])+1);
-                        }
-
-                    if(daily[x]["weather"][0]["description"])
-                        {
-                            forecast[x].summary = (char *)realloc(forecast[x].summary,sizeof(char) * strlen(daily[x]["weather"][0]["description"])+1);
-                            if(forecast[x].summary == NULL) return 23;
-                            strncpy(forecast[x].summary,daily[x]["weather"][0]["description"],strlen(daily[x]["weather"][0]["description"])+1);
-                        }
-                    strncpy(forecast[x].icon,daily[x]["weather"][0]["icon"],strlen(daily[x]["weather"][0]["icon"])+1);
-
-                    forecast[x].cloudCover = daily[x]["clouds"]; // 95
-                    forecast[x].pop = daily[x]["pop"]; // 95
-
-                    if(daily[x]["rain"])
-                        {
-                            forecast[x].rainVolume = daily[x]["rain"]; // checked here no 1h
-							if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                                {
-                                    forecast[x].rainVolume /= 25.4; // Inch
-                                }
-                        } else forecast[x].rainVolume = 0; // 95
-
-                    if(daily[x]["snow"])
-                        {
-                            forecast[x].snowVolume = daily[x]["snow"]; // 95
-							if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                                {
-                                    forecast[x].snowVolume /= 25.4; // 95
-                                }
-                        } else forecast[x].snowVolume = 0;
-
-                    forecast[x].uvIndex = daily[x]["uvi"]; // 6.31
-                    dateTimeConversion(forecast[x].dayTime,forecast[x].weekDayName,9);
-                }
-
+            error_code = OpenWeatherOneCall::fetchDaily();
         }
-
-    if(exclude.alerts)
-        {
-            OpenWeatherOneCall::freeAlertMem();
-        }
-    else
-        {
-			// Always clear because of nested allocations
-            OpenWeatherOneCall::freeAlertMem();
-            //count alerts here
-            int z = 0;
-            while(doc["alerts"][z] and (z<10)) z++ ;
-
-            if(z > 0) // 
-                {
-                    MAX_NUM_ALERTS = z;
-                    alert = (struct ALERTS *)realloc(alert,z*sizeof(struct ALERTS));
-                    if(alert == NULL) return 23;
-
-                    //Start for loop of maximum alerts here
-                    for(int x = 0; x < z; x++)
-                        {
-                            JsonObject ALERTS_0 = doc["alerts"][x];
-							alert[x].senderName = (char *)malloc(sizeof(char) * strlen(ALERTS_0["sender_name"])+1);
-							if(alert[x].senderName == NULL) return 23;
-							strncpy(alert[x].senderName,ALERTS_0["sender_name"],strlen(ALERTS_0["sender_name"])+1);
-
-							alert[x].event = (char *)malloc(sizeof(char) * strlen(ALERTS_0["event"])+1);
-							if(alert[x].event == NULL) return 23;
-							strncpy(alert[x].event,ALERTS_0["event"],strlen(ALERTS_0["event"])+1);
-
-							alert[x].summary = (char *)malloc(sizeof(char) * strlen(ALERTS_0["description"])+1);
-							if(alert[x].summary == NULL) return 23;
-							strncpy(alert[x].summary,ALERTS_0["description"],strlen(ALERTS_0["description"])+1);
-
-							long tempTime = ALERTS_0["start"];
-							alert[x].alertStart = tempTime;
-							tempTime += location.timezoneOffset;
-							dateTimeConversion(tempTime,alert[x].startInfo,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
-
-							tempTime = ALERTS_0["end"];
-							alert[x].alertEnd = tempTime;
-							tempTime += location.timezoneOffset;
-							dateTimeConversion(tempTime,alert[x].endInfo,USER_PARAM.OPEN_WEATHER_DATEFORMAT);
-                        } //end for
-                }
-        }
-
+    if (error_code) return error_code;
 
     if(exclude.hourly)
         {
@@ -972,73 +1232,9 @@ int OpenWeatherOneCall::createCurrent()
         }
     else
         {
-            if(doc["hourly"])
-                {
-                    if(!hour)
-                        {
-                            hour = (struct HOURLY *)calloc(48, sizeof(struct HOURLY));
-                            if(hour == NULL) return 23;
-                        }
-
-                    JsonArray hourly = doc["hourly"];
-                    for(int h = 0; h < 48; h++)
-                        {
-                            JsonObject hourly_0 = hourly[h];
-                            if (hourly_0) 
-                            {
-                                hour[h].dayTime = hourly_0["dt"]; // 1604336400
-                                hour[h].temperature = hourly_0["temp"]; // 46.58
-                                hour[h].apparentTemperature = hourly_0["feels_like"]; // 28.54
-                                hour[h].pressure = hourly_0["pressure"]; // 1015
-                                hour[h].humidity = hourly_0["humidity"]; // 31
-                                hour[h].dewPoint = hourly_0["dew_point"]; // 19.2
-                                hour[h].cloudCover = hourly_0["clouds"]; // 20
-                                hour[h].visibility = hourly_0["visibility"]; // 10000
-                                hour[h].windSpeed = hourly_0["wind_speed"]; // 22.77
-                                hour[h].windBearing = hourly_0["wind_deg"]; // 300
-                            }
-                            if(hourly_0["snow"]["1h"])
-                                {
-                                    hour[h].snowVolume = hourly_0["snow"]["1h"]; // 95
-									if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                                        {
-                                            hour[h].snowVolume /= 25.4; // to inch
-                                        } 
-                                } else hour[h].snowVolume = 0;
-
-                            if(hourly_0["rain"]["1h"]) 
-                                {
-                                    hour[h].rainVolume = hourly_0["rain"]["1h"]; // checked need 1h
-									if(USER_PARAM.OPEN_WEATHER_UNITS == IMPERIAL)
-                                        {
-                                            hour[h].rainVolume /= 25.4; // inch
-                                        }
-                                } else hour[h].rainVolume = 0;
-
-
-                            JsonObject hourly_0_weather_0 = hourly_0["weather"][0];
-                            hour[h].id = hourly_0_weather_0["id"]; // 801
-                            if(hourly_0_weather_0["main"])
-                                {
-                                    hour[h].main = (char *)realloc(hour[h].main,sizeof(char) * strlen(hourly_0_weather_0["main"])+2);
-                                    if(hour[h].main == NULL) return 23;
-                                    strncpy(hour[h].main,hourly_0_weather_0["main"],strlen(hourly_0_weather_0["main"])+1);
-                                }
-
-                            if(hourly_0_weather_0["description"])
-                                {
-                                    hour[h].summary = (char *)realloc(hour[h].summary,sizeof(char) * strlen(hourly_0_weather_0["description"])+2);
-                                    if(hour[h].summary == NULL) return 23;
-                                    strncpy(hour[h].summary,hourly_0_weather_0["description"],strlen(hourly_0_weather_0["description"])+1);
-                                }
-
-                            strncpy(hour[h].icon,hourly_0_weather_0["icon"],strlen(hourly_0_weather_0["icon"])+1);
-
-                            hour[h].pop = hourly_0["pop"]; // 0
-                        }
-                }
+            error_code = OpenWeatherOneCall::fetchHourly();
         }
-
+    if (error_code) return error_code;
 
     if(exclude.minutely)
         {
@@ -1046,25 +1242,20 @@ int OpenWeatherOneCall::createCurrent()
         }
     else
         {
-            if(doc["minutely"])
-                {
-                    if(!minute)
-                        {
-                            minute = (struct MINUTELY *)calloc(61, sizeof(struct MINUTELY));
-                            if(minute == NULL) return 23;
-                        }
+            error_code = OpenWeatherOneCall::fetchMinutely();
+        }
+    if (error_code) return error_code;
 
-                    JsonArray minutely = doc["minutely"];
-
-                    for(int x = 0; x<61; x++)
-                        {
-                            minute[x].dayTime = minutely[x]["dt"];
-                            minute[x].precipitation = minutely[x]["precipitation"]; // 0
-                        }
-                }
+    if(exclude.alerts)
+        {
+            OpenWeatherOneCall::freeAlertMem();
+        }
+    else
+        {
+            error_code = OpenWeatherOneCall::fetchAlerts();
         }
 
-    return 0;
+    return error_code;
 }
 
 int OpenWeatherOneCall::setOpenWeatherKey(char* owKey)
@@ -1176,6 +1367,7 @@ void OpenWeatherOneCall::freeAlertMem(void)
         {
             for( int x = MAX_NUM_ALERTS; x > 0; x--)
                 {    // Free all char pointers
+                    if (alert[x-1].id)            free(alert[x-1].id);
                     if (alert[x-1].senderName)     free(alert[x-1].senderName);
                     if (alert[x-1].event)         free(alert[x-1].event);
                     if (alert[x-1].summary)        free(alert[x-1].summary);

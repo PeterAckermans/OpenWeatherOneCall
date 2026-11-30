@@ -34,6 +34,9 @@
 #define IMPERIAL 2
 #define KELVIN 3
 
+//ALERTS
+#define MAX_ALERT_IDS 10
+
 //DATE FORMATS
 #define MDY24H 1
 #define DMY24H 2
@@ -209,6 +212,7 @@ public:
 
     struct ALERTS
     {
+        char* id;
         char* senderName; //[30] = "No Alert"; // "NWS Philadelphia - Mount Holly (New Jersey, Delaware, Southeastern Pennsylvania)"
         char* event; //[50] = "No Event"; // "Gale Watch"
         long alertStart; // 1604271600
@@ -273,6 +277,15 @@ private:
     int getIPAPILocation(char* URL);
     int createHistory(void);
     int createCurrent();
+    int fetchJSON(const char* URL, JsonDocument& doc);
+    int fetchCurrent(void);
+    int fetchDaily(void);
+    int fetchHourly(void);
+    int parseHourRecord(struct HOURLY* hourRecord, JsonObject record);
+    int fetchMinutely(void);
+    int fetchAlerts(void);
+    JsonObject closestRecord(JsonArray records, long target);
+    void extractTimezone(JsonDocument& doc);
     int getLocationInfo();
     int createAQ();
 
@@ -304,6 +317,8 @@ private:
     char units[10] = "IMPERIAL";
     char _ipapiURL[38];
     int summary_len = 0;
+    char alertIDList[MAX_ALERT_IDS][128];
+    int NUM_ALERT_IDS = 0;
 
     //BITFIELDS for exclude flags
     // typedef union FLAGS This creates a warning in ARDUINO compiler
